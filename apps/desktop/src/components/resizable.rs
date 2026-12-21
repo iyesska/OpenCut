@@ -1,6 +1,6 @@
 use gpui::{
-    AnyView, AppContext, ClickEvent, Context, DragMoveEvent, Entity, IntoElement, Render, Window,
-    div, prelude::*, px, relative,
+    div, prelude::*, px, relative, AnyView, AppContext, ClickEvent, Context, DragMoveEvent, Entity,
+    IntoElement, Render, Window,
 };
 
 use crate::theme::ActiveTheme;
@@ -16,7 +16,17 @@ pub(crate) enum Orientation {
 struct ResizeDrag;
 
 fn clamp_fraction(fraction: f32, minimum_fraction: f32) -> f32 {
-    fraction.clamp(minimum_fraction, 1.0 - minimum_fraction)
+    let minimum_fraction = if minimum_fraction.is_finite() {
+        minimum_fraction.clamp(0.0, 0.49)
+    } else {
+        0.1
+    };
+
+    if fraction.is_finite() {
+        fraction.clamp(minimum_fraction, 1.0 - minimum_fraction)
+    } else {
+        0.5_f32.clamp(minimum_fraction, 1.0 - minimum_fraction)
+    }
 }
 
 pub(crate) struct ResizablePanelGroup {
@@ -52,7 +62,11 @@ impl ResizablePanelGroup {
     }
 
     pub(crate) fn minimum_fraction(mut self, fraction: f32) -> Self {
-        self.minimum_fraction = fraction.clamp(0.0, 0.49);
+        self.minimum_fraction = if fraction.is_finite() {
+            fraction.clamp(0.0, 0.49)
+        } else {
+            0.1
+        };
         self.initial_fraction = self.clamp_fraction(self.initial_fraction);
         self.fraction = self.clamp_fraction(self.fraction);
         self
@@ -69,14 +83,23 @@ impl ResizablePanelGroup {
         cx: &mut Context<Self>,
     ) {
         let bounds = event.bounds;
-        let fraction = match self.orientation {
-            Orientation::Horizontal => {
-                (event.event.position.x - bounds.left()) / (bounds.right() - bounds.left())
-            }
-            Orientation::Vertical => {
-                (event.event.position.y - bounds.top()) / (bounds.bottom() - bounds.top())
-            }
+        let (position, start, end) = match self.orientation {
+            Orientation::Horizontal => (event.event.position.x, bounds.left(), bounds.right()),
+            Orientation::Vertical => (event.event.position.y, bounds.top(), bounds.bottom()),
         };
+
+        // A collapsed or inverted panel group (zero/negative span) would yield
+        // inf/NaN from float division and corrupt the layout. Keep the previous
+        // fraction instead of storing a bad value.
+        let span = end - start;
+        if span <= px(0.0) {
+            return;
+        }
+
+        let fraction = (position - start) / span;
+        if !fraction.is_finite() {
+            return;
+        }
 
         self.fraction = self.clamp_fraction(fraction);
         cx.notify();
@@ -166,5 +189,17 @@ mod tests {
         assert_eq!(clamp_fraction(-1.0, 0.2), 0.2);
         assert_eq!(clamp_fraction(0.45, 0.2), 0.45);
         assert_eq!(clamp_fraction(2.0, 0.2), 0.8);
+    }
+
+    #[test]
+    fn panel_fraction_handles_non_finite_values() {
+        // Non-finite fractions fall back to a centered value within bounds.
+        assert_eq!(clamp_fraction(f32::NAN, 0.2), 0.5);
+        assert_eq!(clamp_fraction(f32::INFINITY, 0.2), 0.5);
+        assert_eq!(clamp_fraction(f32::NEG_INFINITY, 0.2), 0.5);
+
+        // Non-finite minimum falls back to the default minimum (0.1).
+        assert_eq!(clamp_fraction(0.3, f32::NAN), 0.3);
+        assert_eq!(clamp_fraction(0.0, f32::INFINITY), 0.1);
     }
 }
